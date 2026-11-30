@@ -35,6 +35,11 @@ public static class RelationshipManager
           return true;
         }
 
+        if (relations.VirtualRelations != null && relations.VirtualRelations.Count > 0)
+        {
+          return true;
+        }
+
         // Non-reflexive relations (e.g., Parent/ParentBirth) are stored only on
         // the child's DirectRelations, while the parent holds incoming links here.
         HashSet<Pawn>? incoming = GetIncomingRelationPawnsRef(relations);
@@ -136,11 +141,145 @@ public static class RelationshipManager
       return pawn.relations.TryRemoveDirectRelation(def, other);
     }
 
+    public void SnapshotVirtualRelations(
+      Pawn pawn,
+      List<VirtualRelationEntry<PawnRelationDef>> buffer)
+    {
+      Pawn_RelationsTracker? relations = pawn.relations;
+      if (relations == null)
+      {
+        return;
+      }
+
+      lock (relations)
+      {
+        List<VirtualPawnRelation>? virtualRelations = relations.VirtualRelations;
+        if (virtualRelations == null || virtualRelations.Count == 0)
+        {
+          return;
+        }
+
+        for (int i = 0; i < virtualRelations.Count; i++)
+        {
+          VirtualPawnRelation vrel = virtualRelations[i];
+          if (vrel != null
+            && vrel.def != null
+            && vrel.record != null
+            && !ContainsVirtualInRange(buffer, vrel.def, vrel.record))
+          {
+            buffer.Add(new VirtualRelationEntry<PawnRelationDef>(vrel.def, vrel.record));
+          }
+        }
+      }
+    }
+
+    public void SnapshotVirtualRelationPeers(
+      object record,
+      Pawn subject,
+      List<Pawn> peersBuffer)
+    {
+      if (record is not RelationshipRecord relRecord)
+      {
+        return;
+      }
+
+      lock (relRecord)
+      {
+        IReadOnlyCollection<Pawn>? references = relRecord.References;
+        if (references == null || references.Count == 0)
+        {
+          return;
+        }
+
+        foreach (Pawn other in references)
+        {
+          if (other != null && !ReferenceEquals(other, subject))
+          {
+            peersBuffer.Add(other);
+          }
+        }
+      }
+    }
+
+    public bool RemoveVirtualRelation(Pawn pawn, PawnRelationDef def, object record)
+    {
+      Pawn_RelationsTracker? relations = pawn?.relations;
+      if (relations == null || def == null || record is not RelationshipRecord relRecord)
+      {
+        return false;
+      }
+
+      List<VirtualPawnRelation>? virtualRelations = relations.VirtualRelations;
+      if (virtualRelations == null || virtualRelations.Count == 0)
+      {
+        return false;
+      }
+
+      bool removed = false;
+      bool stillReferencesRecord = false;
+      for (int i = virtualRelations.Count - 1; i >= 0; i--)
+      {
+        VirtualPawnRelation vrel = virtualRelations[i];
+        if (vrel == null)
+        {
+          continue;
+        }
+
+        if (ReferenceEquals(vrel.def, def) && ReferenceEquals(vrel.record, relRecord))
+        {
+          virtualRelations.RemoveAt(i);
+          removed = true;
+        }
+        else if (ReferenceEquals(vrel.record, relRecord))
+        {
+          stillReferencesRecord = true;
+        }
+      }
+
+      if (removed && !stillReferencesRecord)
+      {
+        relRecord.RemoveReference(pawn);
+      }
+
+      return removed;
+    }
+
+    public void CleanupUnusedVirtualRecords()
+    {
+      RelationshipRecords? records = Find.RelationshipRecords;
+      if (records == null)
+      {
+        return;
+      }
+
+      lock (records)
+      {
+        records.CleanupUnusedRecords();
+      }
+    }
+
     public string DescribePawn(Pawn? pawn) => PawnStateEvaluator.DescribePawn(pawn);
 
     public string DescribeRelation(PawnRelationDef? def)
     {
       return def == null ? "<null>" : def.defName;
+    }
+
+    private static bool ContainsVirtualInRange(
+      List<VirtualRelationEntry<PawnRelationDef>> buffer,
+      PawnRelationDef def,
+      RelationshipRecord record)
+    {
+      for (int i = 0; i < buffer.Count; i++)
+      {
+        VirtualRelationEntry<PawnRelationDef> existing = buffer[i];
+        if (ReferenceEquals(existing.Def, def) && ReferenceEquals(existing.Record, record))
+        {
+          return true;
+        }
+      }
+
+      return false;
     }
 
     private static bool ContainsInRange(
@@ -399,12 +538,22 @@ public static class RelationshipManager
         return 0;
       }
 
-      deletedCount = RelationCleanupEngine.PruneUnprotectedOffMapWorldPawns(
-        new RimWorldWorldPawnPruneAccessor(worldPawns, options.ProtectLivingFactionLeaders),
-        allPawns,
-        options,
-        onDeleted: null,
-        options.VerboseLogging ? VerboseLogger : null);
+      // Copy the reusable WorldPawns scratch list before evaluating/discarding pawns.
+      List<Pawn> snapshot = ThreadLocalListCache<Pawn>.Rent();
+      try
+      {
+        snapshot.AddRange(allPawns);
+        deletedCount = RelationCleanupEngine.PruneUnprotectedOffMapWorldPawns(
+          new RimWorldWorldPawnPruneAccessor(worldPawns, options.ProtectLivingFactionLeaders),
+          snapshot,
+          options,
+          onDeleted: null,
+          options.VerboseLogging ? VerboseLogger : null);
+      }
+      finally
+      {
+        ThreadLocalListCache<Pawn>.Return(snapshot);
+      }
     }
 
     if (deletedCount > 0)

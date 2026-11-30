@@ -111,6 +111,17 @@ public readonly record struct DirectRelationEntry<TPawn, TRelationDef>(
   TPawn Other);
 
 /// <summary>
+/// Represents a virtual relation entry referencing a shared relationship record
+/// captured during snapshot iteration.
+/// </summary>
+/// <typeparam name="TRelationDef">The relation definition type.</typeparam>
+/// <param name="Def">The relation definition.</param>
+/// <param name="Record">The shared virtual relationship record.</param>
+public readonly record struct VirtualRelationEntry<TRelationDef>(
+  TRelationDef Def,
+  object Record);
+
+/// <summary>
 /// Zero-allocation adapter contract allowing the relation cleanup engine to
 /// inspect and mutate either live RimWorld pawns or test doubles without reflection.
 /// </summary>
@@ -144,11 +155,11 @@ public interface IRelationAccessor<TPawn, TRelationDef>
 
   /// <summary>
   /// Returns <c>true</c> if <paramref name="pawn"/> currently has at least one
-  /// outgoing or incoming direct relation, allowing <c>O(1)</c> fast-skipping
+  /// outgoing, incoming, or virtual relation, allowing <c>O(1)</c> fast-skipping
   /// before snapshotting.
   /// </summary>
   /// <param name="pawn">The pawn to inspect.</param>
-  /// <returns><c>true</c> if one or more outgoing or incoming direct relations exist; otherwise <c>false</c>.</returns>
+  /// <returns><c>true</c> if one or more outgoing, incoming, or virtual relations exist; otherwise <c>false</c>.</returns>
   bool HasAnyDirectRelations(TPawn pawn);
 
   /// <summary>
@@ -170,6 +181,44 @@ public interface IRelationAccessor<TPawn, TRelationDef>
   /// <param name="other">The other pawn in the direct relation.</param>
   /// <returns><c>true</c> if a matching relation existed and was removed; otherwise <c>false</c>.</returns>
   bool RemoveDirectRelation(TPawn pawn, TRelationDef def, TPawn other);
+
+  /// <summary>
+  /// Copies the pawn's virtual relations into <paramref name="buffer"/> under lock.
+  /// </summary>
+  /// <param name="pawn">The pawn whose virtual relations are snapshotted.</param>
+  /// <param name="buffer">Caller-owned list populated with virtual relation snapshots.</param>
+  void SnapshotVirtualRelations(
+    TPawn pawn,
+    List<VirtualRelationEntry<TRelationDef>> buffer);
+
+  /// <summary>
+  /// Copies all non-null pawns other than <paramref name="subject"/> referenced by
+  /// <paramref name="record"/> into <paramref name="peersBuffer"/> under lock.
+  /// </summary>
+  /// <param name="record">The shared virtual relationship record.</param>
+  /// <param name="subject">The subject pawn being evaluated.</param>
+  /// <param name="peersBuffer">Caller-owned list populated with peer pawns.</param>
+  void SnapshotVirtualRelationPeers(
+    object record,
+    TPawn subject,
+    List<TPawn> peersBuffer);
+
+  /// <summary>
+  /// Removes the specified virtual relation from <paramref name="pawn"/> and
+  /// removes <paramref name="pawn"/> from <paramref name="record"/>'s references
+  /// when no remaining virtual relation on <paramref name="pawn"/> uses it.
+  /// </summary>
+  /// <param name="pawn">The pawn whose virtual relation list is mutated.</param>
+  /// <param name="def">The relation definition to remove.</param>
+  /// <param name="record">The shared virtual relationship record.</param>
+  /// <returns><c>true</c> if a matching virtual relation existed and was removed; otherwise <c>false</c>.</returns>
+  bool RemoveVirtualRelation(TPawn pawn, TRelationDef def, object record);
+
+  /// <summary>
+  /// Cleans up unused virtual relationship records whose remaining reference count
+  /// can no longer link two or more pawns.
+  /// </summary>
+  void CleanupUnusedVirtualRecords();
 
   /// <summary>
   /// Returns a human-readable label for diagnostic logging.

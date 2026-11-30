@@ -30,6 +30,7 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
 | **Blood Relation** | A direct biological family relationship between two pawns (`RelationCategory.Blood`). | `def.familyByBloodRelation \|\| def == PawnRelationDefOf.ParentBirth` (`PawnStateEvaluator.GetRelationCategory`) |
 | **Marriage / Romance Relation** | Formal or romantic partner relationships (`RelationCategory.MarriageOrRomance`), included when `IncludeNonBloodRelations` is enabled. | `def` is `Spouse`, `Fiance`, `Lover`, `ExSpouse`, or `ExLover` (`PawnStateEvaluator.GetRelationCategory`) |
 | **Non-Targeted Relation** | Any other relation (`RelationCategory.None`, e.g., animal `Bond` or mechanitor overseer links); never removed. | `GetRelationCategory(def) == RelationCategory.None` |
+| **Virtual Relation** | A RimWorld 1.7 virtual relation (`VirtualPawnRelation`) linking a pawn to a shared `RelationshipRecord` whose `References` track connected pawns (e.g., elevated parents or generated sibling links). | `pawn.relations.VirtualRelations` / `Find.RelationshipRecords` (`VirtualRelationEntry<TRelationDef>`) |
 | **Resurrectable Pawn** | A deceased pawn with death refusal / active resurrection, or an existing, non-destroyed, non-discarded, non-desiccated corpse. | `pawn != null && pawn.Dead && (pawn.HasDeathRefusalOrResurrecting \|\| (corpse != null && !corpse.Destroyed && !corpse.Discarded && corpse.CurRotDrawMode != RotDrawMode.Dessicated && corpse.GetComp<CompRottable>()?.Stage != RotStage.Dessicated))` (`PawnStateEvaluator.IsResurrectable`) |
 | **Unresurrectable Pawn** | A deceased pawn that does not satisfy `IsResurrectable`. | `pawn != null && pawn.Dead && !IsResurrectable(pawn)` (`PawnStateEvaluator.IsUnresurrectable`) |
 | **Active Faction Leader** | A pawn currently designated as the living leader of a faction. | `pawn != null && !pawn.Dead && pawn.Faction != null && pawn.Faction.leader == pawn` (`PawnStateEvaluator.IsActiveFactionLeader`) |
@@ -84,8 +85,9 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
 2. **Off-Map World Pawn Sweeps (`RelationTrigger.OffMapSweep`)**:
    - Governed by `CleanOffMapWorldPawnRelations` (default: `true`).
    - Triggered at the start of `WorldPawnGC.AccumulatePawnGCData` (Prefix) and on `WorldPawns.WorldPawnsTick` (Postfix) according to `WorldPawnSweepScheduler`.
-   - Severs relations where neither `subject` nor `other` is a colonist, player-faction pawn, or currently on a colonist map (`!IsColonist && !IsPlayerFaction && !IsOnColonistMap`).
+   - Severs direct, incoming, and virtual relations where neither `subject` nor `other` is a colonist, player-faction pawn, or **living** pawn on a colonist map (`IsOnColonistMap && !IsDead`). Dead non-player pawns (`!IsColonist && !IsPlayerFaction && IsDead`) are cleaned even if their corpse still lies on a colonist map (subject to `CleanColonistToWorldRelationsOnExitOrDeath` when the peer is a colonist and `CleanWorldToWorldRelationsOnExitOrDeath` when the peer is a living on-map non-player pawn).
    - Also cleans pre-existing dead, unresurrectable colonists in `WorldPawns` (both colonist-to-colonist and colonist-to-world-pawn relations, subject to their respective toggles).
+   - For `VirtualRelations`, a pawn's link to a `RelationshipRecord` is severed only when `ShouldSeverRelation` holds for all peer pawns in `record.References` (or against a synthetic off-map world role when no other peer remains), after which `Find.RelationshipRecords.CleanupUnusedRecords()` removes records with one or fewer remaining references.
 
 ### 3.5 Off-Map Sweep Scheduling & Optional Threshold Pruning
 1. **Sweep Scheduling (`WorldPawnSweepScheduler`)**:
@@ -100,8 +102,8 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
      - Pawn is not null, not `Discarded`, and not on any map (`!IsOnAnyMap && !Role.IsOnColonistMap`).
      - Pawn is not `IsColonist` and not `IsPlayerFaction`.
      - Pawn is not a protected living faction leader (`!(ProtectLivingFactionLeaders && IsActiveFactionLeader)`).
-     - Pawn has no remaining direct or incoming relations (`!HasAnyProtectedRelation`).
-     - Pawn is not protected by RimWorld world state (`!IsProtectedByWorldState`: must be in `WorldPawns`, not in `ForcefullyKeptPawns`, not `PawnSourced`, not `IsBeingDiscarded`, not `IsPrisonerOfColony`, not `IsSlaveOfColony`, not reserved by a quest, not kidnapped, not traveling in a transport pod world object, and `worldPawns.GetSituation(pawn)` must be `Free`, `Dead`, or `FactionLeader`).
+     - Pawn has no remaining direct, incoming, or virtual relations (`!HasAnyProtectedRelation`).
+     - Pawn is not protected by RimWorld world state (`!IsProtectedByWorldState`: must be in `WorldPawns`, not in `ForcefullyKeptPawns`, not `PawnSourced`, not `IsBeingDiscarded`, not a dead pawn with an unvanished corpse (`!(Dead && Corpse != null && !Corpse.Destroyed && !Corpse.Discarded)`), not a living colony prisoner or slave (`!(!Dead && (IsPrisonerOfColony || IsSlaveOfColony))`), not currently being generated (`!PawnGenerator.IsBeingGenerated`), not reserved by a quest, not kidnapped, not traveling in a transport pod world object, and `worldPawns.GetSituation(pawn)` must be `Free`, `Dead`, or `FactionLeader`).
    - If the total count of eligible candidates is `>= threshold`, all eligible candidates are removed and discarded via `worldPawns.RemoveAndDiscardPawnViaGC(pawn)`.
    - When `deletedCount > 0` and `Current.ProgramState == ProgramState.Playing`, displays a neutral in-game message (`SRR_WorldPawnsDeletedMessage`: `"Deleted {0} unprotected off-map world pawn(s)."`).
 
@@ -193,15 +195,15 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
 3. **`RelationCleanupOptions` (`RelationCleanupOptions.cs`)**:
    - Immutable `readonly record struct` holding configuration values, constants (`MinWorldPawnThreshold = 1`, `DefaultWorldPawnThreshold = 100`, `MaxWorldPawnThreshold = 1_000_000`, `DefaultOffMapSweepIntervalTicks = 2500`, `MaxOffMapSweepIntervalTicks = 1_000_000`), `Default`, and range-clamping helpers.
 4. **`RelationDomainTypes` (`RelationDomainTypes.cs`)**:
-   - Pure domain types: `RelationTrigger`, `RelationCategory`, `PawnRoleInfo`, `WorldPawnPruneInfo`, `DirectRelationEntry<TPawn, TRelationDef>`, `IRelationAccessor<TPawn, TRelationDef>`, and `IWorldPawnPruneAccessor<TPawn>`.
+   - Pure domain types: `RelationTrigger`, `RelationCategory`, `PawnRoleInfo`, `WorldPawnPruneInfo`, `DirectRelationEntry<TPawn, TRelationDef>`, `VirtualRelationEntry<TRelationDef>`, `IRelationAccessor<TPawn, TRelationDef>`, and `IWorldPawnPruneAccessor<TPawn>`.
 5. **`PawnStateEvaluator` (`PawnStateEvaluator.cs`)**:
    - Pure predicates inspecting RimWorld `Pawn`, `Map`, `Corpse`, `PawnRelationDef`, and `WorldPawns` state, projecting `PawnRoleInfo` and `WorldPawnPruneInfo`.
 6. **`RelationCleanupPolicy` (`RelationCleanupPolicy.cs`)**:
    - Pure $\mathcal{O}(1)$ domain rules operating strictly on value snapshots (`PawnRoleInfo`, `WorldPawnPruneInfo`, `RelationCleanupOptions`).
 7. **`RelationCleanupEngine` (`RelationCleanupEngine.cs`)**:
-   - Generic, zero-reflection, thread-safe pruning engine using struct adapters (`IRelationAccessor`, `IWorldPawnPruneAccessor`), `ThreadLocalListCache<T>`, and deadlock-free canonical lock ordering.
+   - Generic, zero-reflection, thread-safe pruning engine using struct adapters (`IRelationAccessor`, `IWorldPawnPruneAccessor`), `ThreadLocalListCache<T>`, and deadlock-free canonical lock ordering (`ExecuteUnderCanonicalLocks`) across both direct relation pairs and virtual pawn-record pairs.
 8. **`RelationshipManager` (`RelationshipManager.cs`)**:
-   - RimWorld-specific facade providing `RimWorldRelationAccessor` and `RimWorldWorldPawnPruneAccessor`, `WorldPawnMaintenanceLock`, event handlers (`HandlePawnExitMap`, `HandlePawnKilled`, `HandlePermanentDeath`), sweeps (`CleanAllOffMapWorldPawnRelations`, `PruneExcessUnprotectedOffMapWorldPawns`), `SeverRelations`, and `ShouldProtectFromGC`.
+   - RimWorld-specific facade providing `RimWorldRelationAccessor` (including `VirtualRelations` and `Find.RelationshipRecords.CleanupUnusedRecords()`) and `RimWorldWorldPawnPruneAccessor`, `WorldPawnMaintenanceLock`, event handlers (`HandlePawnExitMap`, `HandlePawnKilled`, `HandlePermanentDeath`), sweeps (`CleanAllOffMapWorldPawnRelations`, `PruneExcessUnprotectedOffMapWorldPawns`), `SeverRelations`, and `ShouldProtectFromGC`.
 9. **`WorldPawnSweepScheduler` (`WorldPawnSweepScheduler.cs`)**:
    - Thread-safe coordinator using `Interlocked` / `Volatile` (`Shared`, `MarkDirty`, `Reset`, `ShouldRunSweep`) for periodic and immediate-mode off-map sweeps.
 10. **`HarmonyPatches` (`HarmonyPatches.cs`)**:
@@ -228,11 +230,11 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
 
 ### 6.1 Time Complexity
 - **Map Exit / Death / Permanent Death Hooks (`CleanForTrigger`)**:
-  - $\mathcal{O}(1)$ fast-skip when `ModEnabled` is `false` or the pawn has no direct relations (`HasAnyDirectRelations`).
-  - Otherwise $\mathcal{O}(R)$, where $R$ is the number of direct relations on the triggering pawn.
+  - $\mathcal{O}(1)$ fast-skip when `ModEnabled` is `false` or the pawn has no outgoing, incoming, or virtual relations (`HasAnyDirectRelations`).
+  - Otherwise $\mathcal{O}(R + V \cdot P)$, where $R$ is the number of direct relations, $V$ is the number of virtual relations on the triggering pawn, and $P$ is the peer count per referenced `RelationshipRecord` (plus a single `CleanupUnusedVirtualRecords()` pass only when at least one virtual relation is severed).
 - **Off-Map Relation Sweep (`CleanAllOffMapWorldPawnRelations` / `CleanOffMapWorldPawns`)**:
-  - Scans `WorldPawns.AllPawnsAliveOrDead` ($\mathcal{O}(N)$, where $N$ is total world pawns) using $\mathcal{O}(1)$ `HasAnyDirectRelations` checks to collect only the $K$ pawns that actually have direct relations.
-  - Evaluates each candidate's $R$ relations: $\mathcal{O}(N + K \cdot R)$ total time.
+  - Scans `WorldPawns.AllPawnsAliveOrDead` ($\mathcal{O}(N)$, where $N$ is total world pawns) using $\mathcal{O}(1)$ `HasAnyDirectRelations` checks to collect only the $K$ pawns that actually have direct, incoming, or virtual relations.
+  - Evaluates each candidate's direct and virtual relations ($\mathcal{O}(N + K \cdot (R + V \cdot P))$ total time), deferring `CleanupUnusedVirtualRecords()` to once at the end of the sweep when any virtual relation was severed.
 - **Threshold Pruning (`PruneExcessUnprotectedOffMapWorldPawns` / `PruneUnprotectedOffMapWorldPawns`)**:
   - $\mathcal{O}(1)$ when disabled or when `worldPawns.Count < threshold`.
   - Otherwise $\mathcal{O}(N)$ worst-case, short-circuiting per pawn from cheapest $\mathcal{O}(1)$ checks (`Discarded`, `IsOnAnyMap`, `IsPlayerFaction`, `IsActiveFactionLeader`, `HasAnyProtectedRelation`, `WorldPawns` hash/dictionary lookups) before world-state queries, and early-exiting the scan loop if remaining pawns cannot reach `threshold` (`candidates.Count + (totalCount - i) < threshold`).
@@ -241,7 +243,7 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
 
 ### 6.2 Space Complexity
 - **Event Hooks (`CleanForTrigger`, `SeverRelations`)**: Amortized $\mathcal{O}(1)$ auxiliary space via `[ThreadStatic]` rent/return buffer reuse (`ThreadLocalListCache<T>`).
-- **Off-Map Sweep**: $\mathcal{O}(K)$ temporary `candidates` list for world pawns with direct relations, plus amortized $\mathcal{O}(R)$ thread-local snapshot buffer.
+- **Off-Map Sweep**: $\mathcal{O}(K)$ temporary `candidates` list for world pawns with direct or virtual relations, plus amortized $\mathcal{O}(R + V + P)$ thread-local snapshot buffers.
 - **Threshold Pruning**: Amortized $\mathcal{O}(C)$ thread-local candidate buffer ($C \le N$) via `ThreadLocalListCache<TPawn>`.
 - No persistent secondary tables or caches are stored in save data.
 
@@ -253,8 +255,8 @@ While players often enjoy the dynamic storytelling produced by "uninvited family
    - `GetOptionsSnapshot()` reads a `volatile SnapshotHolder` wrapping the immutable `RelationCleanupOptions` record struct without locking. Writes serialize under `_writeLock`.
 2. **Thread-Local Snapshot Buffers (`RelationCleanupEngine.ThreadLocalListCache<T>`)**:
    - Each call rents and returns a `[ThreadStatic]` buffer (cleared on rent/return) so concurrent threads or re-entrant calls never share mutable snapshot lists and avoid per-call allocations.
-3. **Deadlock-Free Dual-Pawn Locking (`RelationCleanupEngine.SeverPairAtomically`)**:
-   - Acquires `pawn.relations` sync roots in canonical order using `RuntimeHelpers.GetHashCode(lockA)` vs `RuntimeHelpers.GetHashCode(lockB)`, falling back to a static `TieBreakerLock` on rare identity-hash collisions, then removes both sides via `Pawn_RelationsTracker.TryRemoveDirectRelation`.
+3. **Deadlock-Free Dual-Object Locking (`RelationCleanupEngine.ExecuteUnderCanonicalLocks`)**:
+   - Acquires sync roots (`pawn.relations` pairs in `SeverPairAtomically`, or `pawn.relations` and `RelationshipRecord` in `SeverVirtualRelationAtomically`) in canonical order using `RuntimeHelpers.GetHashCode(lockA)` vs `RuntimeHelpers.GetHashCode(lockB)`, falling back to a static `TieBreakerLock` on rare identity-hash collisions. `CleanupUnusedVirtualRecords()` is invoked outside per-pawn/per-record locks and serialized under `Find.RelationshipRecords`.
 4. **World Pawn Maintenance Serialization (`RelationshipManager.WorldPawnMaintenanceLock`)**:
    - Serializes `CleanAllOffMapWorldPawnRelations` and `PruneExcessUnprotectedOffMapWorldPawns` against `WorldPawns.AllPawnsAliveOrDead`.
 5. **Atomic Sweep Scheduling (`WorldPawnSweepScheduler`)**:
@@ -342,11 +344,13 @@ bool delete = RelationCleanupPolicy.ShouldDeleteWorldPawnOnThreshold(info, opts)
 | **Caravans & World Travel** | Colonists and colony animals/mechs forming a caravan exit the map and enter `WorldPawns`. | `RelationCleanupPolicy` checks `IsColonist \|\| IsPlayerFaction`; player-faction pawns never sever relations on `MapExit`, and `ShouldDeleteWorldPawnOnThreshold` / `CleanOffMapWorldPawns` skip them (except dead unresurrectable colonists). |
 | **Temporary Encounter Maps** | Quest maps, ambushes, or ancient complexes where colonists are present. | `IsColonistMap` evaluates `map.IsPlayerHome \|\| map.mapPawns.FreeColonistsCount > 0`, and `IsOnColonistMap` checks `pawn.Map ?? pawn.MapHeld`. |
 | **Resurrection / Death Refusal / Anomaly** | A colonist dies while resurrection serum, death refusal, or active resurrection is available. | `IsResurrectable` returns `true` for `HasDeathRefusalOrResurrecting` or non-destroyed, non-discarded, non-desiccated corpses; colonist-to-colonist relations wait for permanent death (`!IsResurrectable`). |
-| **Prisoners & Colony Slaves** | A relative raider is captured or enslaved rather than exiting. | While on a colonist map, `IsOnColonistMap` preserves relations. If ever off-map, `IsProtectedByWorldState` checks `IsPrisonerOfColony` and `IsSlaveOfColony` so they are never deleted at threshold. |
+| **Prisoners & Colony Slaves** | A relative raider is captured or enslaved rather than exiting, or dies and its corpse is later destroyed while retaining `guestStatus`. | While alive on a colonist map, `IsOnColonistMap && !IsDead` preserves relations. In `IsProtectedByWorldState`, `!pawn.Dead && (pawn.IsPrisonerOfColony || pawn.IsSlaveOfColony)` ensures living prisoners/slaves are protected while dead former prisoners whose corpses are gone are eligible for deletion. |
+| **Dead World Pawns with Corpse on Map** | RimWorld may keep a dead non-player pawn's corpse on a colonist map (so `IsOnColonistMap` is `true`) and later attach new direct or virtual relations to that dead pawn. | `CleanOffMapWorldPawns` and `ShouldSeverOnOffMapSweep` apply map protection only to living non-player pawns (`IsOnColonistMap && !IsDead`), cleaning relations on dead non-player pawns while `IsOnAnyMap` and the unvanished `Corpse` guard in `IsProtectedByWorldState` still prevent discarding the pawn while the corpse exists. |
+| **Virtual Relations (`VirtualPawnRelation` / `RelationshipRecord`)** | RimWorld 1.7 stores shared virtual parent/sibling links in `VirtualRelations` referencing `RelationshipRecord`s; failing to clean them leaves dead pawns related and blocks threshold pruning. | `IRelationAccessor` snapshots virtual relations and `RelationshipRecord.References`, severs links atomically when all peers satisfy `ShouldSeverRelation`, and runs `CleanupUnusedRecords()` so orphaned records (references $\le 1$) are removed from remaining pawns and `Find.RelationshipRecords`. |
 | **Colony Animals & Mechanoids** | Animals bonded to colonists or mechanoids linked to mechanitors. | `IsPlayerFaction` protects them from relation severing and threshold pruning, and `GetRelationCategory` classifies `Bond` / overseer links as `RelationCategory.None`, which are never severed. |
 | **Circular / Triadic Relationships** | Triadic ties (e.g., Colonist A <-> Colonist B <-> Raider C). | Relations are pruned per direct relation pair atomically on both endpoints (`SeverPairAtomically`), preserving remaining colonist ties. |
 | **Gene / Biotech Children** | `ParentBirth` and standard parent/child ties. | `GetRelationCategory` explicitly includes `def == PawnRelationDefOf.ParentBirth` alongside `def.familyByBloodRelation` in `RelationCategory.Blood`. |
-| **Essential Off-Map World Pawns** | Quest pawns, kidnapped pawns, pawns in transport pods, forcefully kept pawns, or pawns with remaining ties. | `ShouldDeleteWorldPawnOnThreshold` excludes any pawn with `HasAnyProtectedRelation`, `IsProtectedByWorldState`, `IsOnAnyMap`, or active faction leader protection. |
+| **Essential Off-Map World Pawns** | Quest pawns, kidnapped pawns, pawns in transport pods, forcefully kept pawns, pawns with unvanished corpses, or pawns with remaining ties. | `ShouldDeleteWorldPawnOnThreshold` excludes any pawn with `HasAnyProtectedRelation`, `IsProtectedByWorldState`, `IsOnAnyMap`, or active faction leader protection. |
 
 ---
 
@@ -359,16 +363,17 @@ Implemented with xUnit (`net10.0`) using zero-reflection struct adapter test dou
   - Master switch (`ModEnabled = false`) bypass.
   - Colonist-to-colonist preservation while resurrectable and severing on permanent death.
   - Colonist-to-world-pawn severing on exit/death (including immediate severing on colonist death) and preservation for caravan colonists and player animals.
-  - World-to-world severing on exit/death and off-map sweeps (including pre-existing dead unresurrectable colonists).
+  - World-to-world severing on exit/death and off-map sweeps (including pre-existing dead unresurrectable colonists and dead non-player pawns whose corpses remain on a colonist map).
   - Living vs. dead faction leader GC protection.
   - Threshold deletion (`ShouldDeleteWorldPawnOnThreshold`) protections for map presence, colonists, player faction, leaders, game state, and remaining relations.
 - **`RelationCleanupEngineTests.cs`**:
-  - `SeverRelations` directed + reciprocal cleanup and preservation of unmatched categories.
+  - `SeverRelations` directed + reciprocal + virtual cleanup and preservation of unmatched categories.
   - Triadic relation preservation on remaining colonists.
   - `IncludeNonBloodRelations` toggle behavior.
-  - `CleanOffMapWorldPawns` off-map vs. on-map/colonist ties and dead unresurrectable colonist cleanup.
+  - `CleanOffMapWorldPawns` off-map vs. on-map/colonist ties, dead unresurrectable colonist cleanup, and dead world pawns with corpses on colonist maps (both direct and virtual relations).
+  - Asymmetric `Parent` relation cleanup via `pawnsWithDirectRelationsWithMe` and virtual relation preservation/cleanup across shared `RelationshipRecord`s.
   - $O(1)$ fast-skip on empty relation lists without snapshot/role evaluation.
-  - Concurrent opposing-pair lock ordering stress test (`CleanForTrigger_ConcurrentOpposingPairs_IsThreadSafeAndDeadlockFree`).
+  - Concurrent opposing-pair (`CleanForTrigger_ConcurrentOpposingPairs_IsThreadSafeAndDeadlockFree`), asymmetric `Parent`, and shared virtual-record (`CleanForTrigger_ConcurrentVirtualRelationPairs_IsThreadSafeAndDeadlockFree`) lock ordering stress tests.
   - `PruneUnprotectedOffMapWorldPawns` threshold, early-exit, failed-discard notification suppression, and concurrent thread-safety tests.
 - **`RelationCleanupOptionsTests.cs`**:
   - Default option verification and range clamping for `ClampWorldPawnThreshold` and `ClampSweepIntervalTicks`.

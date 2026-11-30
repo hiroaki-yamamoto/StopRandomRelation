@@ -16,12 +16,85 @@ public class RelationCleanupEngineTests
     }
   }
 
+  private sealed class FakeRelationshipRecord
+  {
+    public string Name { get; }
+    public HashSet<FakePawn> References { get; } = [];
+
+    public FakeRelationshipRecord(string name)
+    {
+      Name = name;
+    }
+
+    public void AddReference(FakePawn pawn)
+    {
+      lock (this)
+      {
+        References.Add(pawn);
+      }
+    }
+
+    public void RemoveReference(FakePawn pawn)
+    {
+      lock (this)
+      {
+        References.Remove(pawn);
+      }
+    }
+  }
+
+  private sealed class FakeRelationshipRecordStore
+  {
+    public List<FakeRelationshipRecord> Records { get; } = [];
+
+    public FakeRelationshipRecord Create(string name)
+    {
+      var rec = new FakeRelationshipRecord(name);
+      lock (this)
+      {
+        Records.Add(rec);
+      }
+      return rec;
+    }
+
+    public void CleanupUnusedRecords()
+    {
+      lock (this)
+      {
+        for (int i = Records.Count - 1; i >= 0; i--)
+        {
+          FakeRelationshipRecord rec = Records[i];
+          List<FakePawn> refs;
+          lock (rec)
+          {
+            if (rec.References.Count > 1)
+            {
+              continue;
+            }
+            refs = rec.References.ToList();
+          }
+
+          foreach (FakePawn pawn in refs)
+          {
+            lock (pawn.SyncRoot)
+            {
+              pawn.VirtualRelations.RemoveAll(v => ReferenceEquals(v.Record, rec));
+            }
+          }
+
+          Records.RemoveAt(i);
+        }
+      }
+    }
+  }
+
   private sealed class FakePawn
   {
     public string Id { get; }
     public PawnRoleInfo Role { get; set; }
     public object SyncRoot { get; } = new();
     public List<(FakeRelationDef Def, FakePawn Other)> Relations { get; } = [];
+    public List<(FakeRelationDef Def, FakeRelationshipRecord Record)> VirtualRelations { get; } = [];
     public HashSet<FakePawn> IncomingPeers { get; } = [];
 
     public FakePawn(string id, PawnRoleInfo role)
@@ -61,6 +134,15 @@ public class RelationCleanupEngineTests
       }
     }
 
+    public void AddVirtualRelation(FakeRelationDef def, FakeRelationshipRecord record)
+    {
+      lock (SyncRoot)
+      {
+        VirtualRelations.Add((def, record));
+      }
+      record.AddReference(this);
+    }
+
     public int RelationCount
     {
       get
@@ -68,6 +150,17 @@ public class RelationCleanupEngineTests
         lock (SyncRoot)
         {
           return Relations.Count;
+        }
+      }
+    }
+
+    public int VirtualRelationCount
+    {
+      get
+      {
+        lock (SyncRoot)
+        {
+          return VirtualRelations.Count;
         }
       }
     }
@@ -86,6 +179,13 @@ public class RelationCleanupEngineTests
 
   private readonly struct FakeRelationAccessor : IRelationAccessor<FakePawn, FakeRelationDef>
   {
+    private readonly FakeRelationshipRecordStore? _recordStore;
+
+    public FakeRelationAccessor(FakeRelationshipRecordStore? recordStore = null)
+    {
+      _recordStore = recordStore;
+    }
+
     public object? GetSyncRoot(FakePawn? pawn) => pawn?.SyncRoot;
 
     public PawnRoleInfo GetRoleInfo(FakePawn? pawn) => pawn?.Role ?? default;
@@ -97,7 +197,9 @@ public class RelationCleanupEngineTests
     {
       lock (pawn.SyncRoot)
       {
-        return pawn.Relations.Count > 0 || pawn.IncomingPeers.Count > 0;
+        return pawn.Relations.Count > 0
+          || pawn.VirtualRelations.Count > 0
+          || pawn.IncomingPeers.Count > 0;
       }
     }
 
@@ -152,6 +254,81 @@ public class RelationCleanupEngineTests
       }
 
       return removed;
+    }
+
+    public void SnapshotVirtualRelations(
+      FakePawn pawn,
+      List<VirtualRelationEntry<FakeRelationDef>> buffer)
+    {
+      lock (pawn.SyncRoot)
+      {
+        foreach ((FakeRelationDef def, FakeRelationshipRecord rec) in pawn.VirtualRelations)
+        {
+          var entry = new VirtualRelationEntry<FakeRelationDef>(def, rec);
+          if (!buffer.Contains(entry))
+          {
+            buffer.Add(entry);
+          }
+        }
+      }
+    }
+
+    public void SnapshotVirtualRelationPeers(
+      object record,
+      FakePawn subject,
+      List<FakePawn> peersBuffer)
+    {
+      if (record is not FakeRelationshipRecord rec)
+      {
+        return;
+      }
+
+      lock (rec)
+      {
+        foreach (FakePawn other in rec.References)
+        {
+          if (!ReferenceEquals(other, subject))
+          {
+            peersBuffer.Add(other);
+          }
+        }
+      }
+    }
+
+    public bool RemoveVirtualRelation(FakePawn pawn, FakeRelationDef def, object record)
+    {
+      if (record is not FakeRelationshipRecord rec)
+      {
+        return false;
+      }
+
+      bool removed = false;
+      bool stillReferencesRecord = false;
+      for (int i = pawn.VirtualRelations.Count - 1; i >= 0; i--)
+      {
+        (FakeRelationDef d, FakeRelationshipRecord r) = pawn.VirtualRelations[i];
+        if (ReferenceEquals(d, def) && ReferenceEquals(r, rec))
+        {
+          pawn.VirtualRelations.RemoveAt(i);
+          removed = true;
+        }
+        else if (ReferenceEquals(r, rec))
+        {
+          stillReferencesRecord = true;
+        }
+      }
+
+      if (removed && !stillReferencesRecord)
+      {
+        rec.RemoveReference(pawn);
+      }
+
+      return removed;
+    }
+
+    public void CleanupUnusedVirtualRecords()
+    {
+      _recordStore?.CleanupUnusedRecords();
     }
 
     public string DescribePawn(FakePawn? pawn) => pawn?.Id ?? "<null>";
@@ -342,6 +519,10 @@ public class RelationCleanupEngineTests
     }
 
     public bool RemoveDirectRelation(FakePawn pawn, FakeRelationDef def, FakePawn other) => false;
+    public void SnapshotVirtualRelations(FakePawn pawn, List<VirtualRelationEntry<FakeRelationDef>> buffer) { }
+    public void SnapshotVirtualRelationPeers(object record, FakePawn subject, List<FakePawn> peersBuffer) { }
+    public bool RemoveVirtualRelation(FakePawn pawn, FakeRelationDef def, object record) => false;
+    public void CleanupUnusedVirtualRecords() { }
     public string DescribePawn(FakePawn? pawn) => pawn?.Id ?? "<null>";
     public string DescribeRelation(FakeRelationDef? def) => def?.Name ?? "<null>";
   }
@@ -769,5 +950,171 @@ public class RelationCleanupEngineTests
 
     Assert.Equal(60, totalReported);
     Assert.All(pawns, p => Assert.True(p.Discarded));
+  }
+
+  [Fact]
+  public void CleanOffMapWorldPawns_DeadWorldPawnWithCorpseOnMap_SeversDirectAndVirtualRelations()
+  {
+    var store = new FakeRelationshipRecordStore();
+    FakeRelationshipRecord motherRecord = store.Create("Caabri");
+    FakeRelationshipRecord fatherRecord = store.Create("Bemea");
+
+    var deadWithCorpseOnMap = new FakePawn(
+      "BaboBallou",
+      new PawnRoleInfo(false, false, true, false, true, false));
+    var offMapSibling = new FakePawn(
+      "Dove",
+      new PawnRoleInfo(false, false, true, false, false, false));
+    var offMapParent = new FakePawn("OffMapParent", WorldOffMapRole);
+    var livingVisitor = new FakePawn("LivingVisitor", WorldOnMapRole);
+
+    deadWithCorpseOnMap.AddVirtualRelation(BloodParent, motherRecord);
+    deadWithCorpseOnMap.AddVirtualRelation(BloodParent, fatherRecord);
+    offMapSibling.AddVirtualRelation(BloodParent, motherRecord);
+    offMapSibling.AddVirtualRelation(BloodParent, fatherRecord);
+    deadWithCorpseOnMap.AddDirectedRelation(BloodParent, offMapParent);
+    livingVisitor.AddMutualRelation(BloodSibling, offMapParent);
+
+    var accessor = new FakeRelationAccessor(store);
+    int severed = RelationCleanupEngine.CleanOffMapWorldPawns<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+      accessor,
+      [deadWithCorpseOnMap, offMapSibling, offMapParent, livingVisitor],
+      RelationCleanupOptions.Default);
+
+    Assert.True(severed >= 3);
+    Assert.Equal(0, deadWithCorpseOnMap.RelationCount);
+    Assert.Equal(0, deadWithCorpseOnMap.VirtualRelationCount);
+    Assert.Equal(0, offMapSibling.VirtualRelationCount);
+    Assert.Empty(store.Records);
+    // Living visitor on colonist map must keep its relation to offMapParent.
+    Assert.Equal(1, livingVisitor.RelationCount);
+    Assert.Equal(1, offMapParent.IncomingPeerCount);
+  }
+
+  [Fact]
+  public void CleanForTrigger_VirtualRelations_PreservesColonistTreeUntilPermanentDeath()
+  {
+    var store = new FakeRelationshipRecordStore();
+    FakeRelationshipRecord parentRecord = store.Create("SharedParent");
+
+    var colonistA = new FakePawn("ColonistA", ColonistRole);
+    var colonistB = new FakePawn(
+      "ColonistB",
+      new PawnRoleInfo(true, true, true, true, true, false));
+    var raiderC = new FakePawn("RaiderC", WorldOffMapRole);
+
+    colonistA.AddVirtualRelation(BloodParent, parentRecord);
+    colonistB.AddVirtualRelation(BloodParent, parentRecord);
+    raiderC.AddVirtualRelation(BloodParent, parentRecord);
+
+    var accessor = new FakeRelationAccessor(store);
+
+    // Raider exits map -> RaiderC loses virtual relation, ColonistA & ColonistB keep theirs.
+    int severedOnExit = RelationCleanupEngine.CleanForTrigger<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+      accessor,
+      raiderC,
+      RelationTrigger.MapExit,
+      RelationCleanupOptions.Default);
+
+    Assert.Equal(1, severedOnExit);
+    Assert.Equal(0, raiderC.VirtualRelationCount);
+    Assert.Equal(1, colonistA.VirtualRelationCount);
+    Assert.Equal(1, colonistB.VirtualRelationCount);
+    Assert.Single(store.Records);
+
+    // Resurrectable dead colonist B on Death trigger -> preserved with ColonistA.
+    int severedOnDeath = RelationCleanupEngine.CleanForTrigger<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+      accessor,
+      colonistB,
+      RelationTrigger.Death,
+      RelationCleanupOptions.Default);
+
+    Assert.Equal(0, severedOnDeath);
+    Assert.Equal(1, colonistA.VirtualRelationCount);
+    Assert.Equal(1, colonistB.VirtualRelationCount);
+
+    // Permanent death -> ColonistB loses virtual relation and unused record is cleaned from ColonistA.
+    colonistB.Role = new PawnRoleInfo(true, true, true, false, false, false);
+    int severedOnPermDeath = RelationCleanupEngine.CleanForTrigger<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+      accessor,
+      colonistB,
+      RelationTrigger.PermanentDeath,
+      RelationCleanupOptions.Default);
+
+    Assert.Equal(1, severedOnPermDeath);
+    Assert.Equal(0, colonistB.VirtualRelationCount);
+    Assert.Equal(0, colonistA.VirtualRelationCount);
+    Assert.Empty(store.Records);
+  }
+
+  [Fact]
+  public void SeverRelations_RemovesMatchingVirtualRelationsAndCleansUnusedRecords()
+  {
+    var store = new FakeRelationshipRecordStore();
+    FakeRelationshipRecord bloodRec = store.Create("BloodRec");
+    FakeRelationshipRecord bondRec = store.Create("BondRec");
+
+    var pawnA = new FakePawn("A", WorldOffMapRole);
+    var pawnB = new FakePawn("B", WorldOffMapRole);
+    pawnA.AddVirtualRelation(BloodParent, bloodRec);
+    pawnB.AddVirtualRelation(BloodParent, bloodRec);
+    pawnA.AddVirtualRelation(AnimalBond, bondRec);
+    pawnB.AddVirtualRelation(AnimalBond, bondRec);
+
+    var accessor = new FakeRelationAccessor(store);
+    int severed = RelationCleanupEngine.SeverRelations<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+      accessor,
+      pawnA,
+      def => def.Category == RelationCategory.Blood);
+
+    Assert.Equal(1, severed);
+    Assert.Equal(1, pawnA.VirtualRelationCount);
+    Assert.Equal(1, pawnB.VirtualRelationCount);
+    Assert.Single(store.Records);
+    Assert.Same(bondRec, store.Records[0]);
+  }
+
+  [Fact]
+  public async Task CleanForTrigger_ConcurrentVirtualRelationPairs_IsThreadSafeAndDeadlockFree()
+  {
+    const int pairCount = 100;
+    var store = new FakeRelationshipRecordStore();
+    var pairs = new (FakePawn Left, FakePawn Right, FakeRelationshipRecord Record)[pairCount];
+    for (int i = 0; i < pairCount; i++)
+    {
+      FakeRelationshipRecord rec = store.Create($"Rec_{i}");
+      var left = new FakePawn($"Left_{i}", WorldOffMapRole);
+      var right = new FakePawn($"Right_{i}", ColonistRole);
+      left.AddVirtualRelation(BloodParent, rec);
+      right.AddVirtualRelation(BloodParent, rec);
+      pairs[i] = (left, right, rec);
+    }
+
+    var accessor = new FakeRelationAccessor(store);
+    var options = RelationCleanupOptions.Default;
+
+    Task[] tasks = Enumerable.Range(0, pairCount * 2).Select(idx => Task.Run(() =>
+    {
+      (FakePawn left, FakePawn right, _) = pairs[idx % pairCount];
+      if (idx % 2 == 0)
+      {
+        RelationCleanupEngine.CleanForTrigger<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+          accessor, left, RelationTrigger.MapExit, options);
+      }
+      else
+      {
+        RelationCleanupEngine.CleanForTrigger<FakePawn, FakeRelationDef, FakeRelationAccessor>(
+          accessor, right, RelationTrigger.PermanentDeath, options);
+      }
+    })).ToArray();
+
+    await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
+
+    foreach ((FakePawn left, FakePawn right, _) in pairs)
+    {
+      Assert.Equal(0, left.VirtualRelationCount);
+      Assert.Equal(0, right.VirtualRelationCount);
+    }
+    Assert.Empty(store.Records);
   }
 }

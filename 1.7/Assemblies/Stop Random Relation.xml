@@ -294,7 +294,7 @@
         <member name="M:Stop_Random_Relation.RelationCleanupEngine.CleanOffMapWorldPawns``3(``2,System.Collections.Generic.IReadOnlyList{``0},Stop_Random_Relation.RelationCleanupOptions@,System.Action{System.String})">
             <summary>
             Sweeps a list of world pawns and severs relations between non-colonist,
-            off-map world pawns (and pre-existing unresurrectable dead colonists).
+            off-map or dead world pawns (and pre-existing unresurrectable dead colonists).
             </summary>
             <typeparam name="TPawn">The pawn type.</typeparam>
             <typeparam name="TRelationDef">The relation definition type.</typeparam>
@@ -728,6 +728,30 @@
         <member name="P:Stop_Random_Relation.DirectRelationEntry`2.Other">
             <summary>The related pawn.</summary>
         </member>
+        <member name="T:Stop_Random_Relation.VirtualRelationEntry`1">
+            <summary>
+            Represents a virtual relation entry referencing a shared relationship record
+            captured during snapshot iteration.
+            </summary>
+            <typeparam name="TRelationDef">The relation definition type.</typeparam>
+            <param name="Def">The relation definition.</param>
+            <param name="Record">The shared virtual relationship record.</param>
+        </member>
+        <member name="M:Stop_Random_Relation.VirtualRelationEntry`1.#ctor(`0,System.Object)">
+            <summary>
+            Represents a virtual relation entry referencing a shared relationship record
+            captured during snapshot iteration.
+            </summary>
+            <typeparam name="TRelationDef">The relation definition type.</typeparam>
+            <param name="Def">The relation definition.</param>
+            <param name="Record">The shared virtual relationship record.</param>
+        </member>
+        <member name="P:Stop_Random_Relation.VirtualRelationEntry`1.Def">
+            <summary>The relation definition.</summary>
+        </member>
+        <member name="P:Stop_Random_Relation.VirtualRelationEntry`1.Record">
+            <summary>The shared virtual relationship record.</summary>
+        </member>
         <member name="T:Stop_Random_Relation.IRelationAccessor`2">
             <summary>
             Zero-allocation adapter contract allowing the relation cleanup engine to
@@ -761,11 +785,11 @@
         <member name="M:Stop_Random_Relation.IRelationAccessor`2.HasAnyDirectRelations(`0)">
             <summary>
             Returns <c>true</c> if <paramref name="pawn"/> currently has at least one
-            outgoing or incoming direct relation, allowing <c>O(1)</c> fast-skipping
+            outgoing, incoming, or virtual relation, allowing <c>O(1)</c> fast-skipping
             before snapshotting.
             </summary>
             <param name="pawn">The pawn to inspect.</param>
-            <returns><c>true</c> if one or more outgoing or incoming direct relations exist; otherwise <c>false</c>.</returns>
+            <returns><c>true</c> if one or more outgoing, incoming, or virtual relations exist; otherwise <c>false</c>.</returns>
         </member>
         <member name="M:Stop_Random_Relation.IRelationAccessor`2.SnapshotDirectRelations(`0,System.Collections.Generic.List{Stop_Random_Relation.DirectRelationEntry{`0,`1}})">
             <summary>
@@ -784,6 +808,39 @@
             <param name="def">The relation definition to remove.</param>
             <param name="other">The other pawn in the direct relation.</param>
             <returns><c>true</c> if a matching relation existed and was removed; otherwise <c>false</c>.</returns>
+        </member>
+        <member name="M:Stop_Random_Relation.IRelationAccessor`2.SnapshotVirtualRelations(`0,System.Collections.Generic.List{Stop_Random_Relation.VirtualRelationEntry{`1}})">
+            <summary>
+            Copies the pawn's virtual relations into <paramref name="buffer"/> under lock.
+            </summary>
+            <param name="pawn">The pawn whose virtual relations are snapshotted.</param>
+            <param name="buffer">Caller-owned list populated with virtual relation snapshots.</param>
+        </member>
+        <member name="M:Stop_Random_Relation.IRelationAccessor`2.SnapshotVirtualRelationPeers(System.Object,`0,System.Collections.Generic.List{`0})">
+            <summary>
+            Copies all non-null pawns other than <paramref name="subject"/> referenced by
+            <paramref name="record"/> into <paramref name="peersBuffer"/> under lock.
+            </summary>
+            <param name="record">The shared virtual relationship record.</param>
+            <param name="subject">The subject pawn being evaluated.</param>
+            <param name="peersBuffer">Caller-owned list populated with peer pawns.</param>
+        </member>
+        <member name="M:Stop_Random_Relation.IRelationAccessor`2.RemoveVirtualRelation(`0,`1,System.Object)">
+            <summary>
+            Removes the specified virtual relation from <paramref name="pawn"/> and
+            removes <paramref name="pawn"/> from <paramref name="record"/>'s references
+            when no remaining virtual relation on <paramref name="pawn"/> uses it.
+            </summary>
+            <param name="pawn">The pawn whose virtual relation list is mutated.</param>
+            <param name="def">The relation definition to remove.</param>
+            <param name="record">The shared virtual relationship record.</param>
+            <returns><c>true</c> if a matching virtual relation existed and was removed; otherwise <c>false</c>.</returns>
+        </member>
+        <member name="M:Stop_Random_Relation.IRelationAccessor`2.CleanupUnusedVirtualRecords">
+            <summary>
+            Cleans up unused virtual relationship records whose remaining reference count
+            can no longer link two or more pawns.
+            </summary>
         </member>
         <member name="M:Stop_Random_Relation.IRelationAccessor`2.DescribePawn(`0)">
             <summary>

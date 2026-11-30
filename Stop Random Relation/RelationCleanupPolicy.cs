@@ -201,7 +201,7 @@ public static class RelationCleanupPolicy
       return ShouldSeverOnMortality(subject, other, requireUnresurrectable: true, options);
     }
 
-    if (subject.IsPlayerFaction || subject.IsOnColonistMap)
+    if (subject.IsPlayerFaction || (subject.IsOnColonistMap && !subject.IsDead))
     {
       return false;
     }
@@ -216,7 +216,7 @@ public static class RelationCleanupPolicy
       return false;
     }
 
-    if (other.IsOnColonistMap)
+    if (other.IsOnColonistMap && !other.IsDead)
     {
       return subject.IsDead && options.CleanWorldToWorldRelationsOnExitOrDeath;
     }

@@ -252,7 +252,12 @@ public static class PawnStateEvaluator
         return true;
       }
 
-      return relations.DirectRelations != null && relations.DirectRelations.Count > 0;
+      if (relations.DirectRelations != null && relations.DirectRelations.Count > 0)
+      {
+        return true;
+      }
+
+      return relations.VirtualRelations != null && relations.VirtualRelations.Count > 0;
     }
   }
 
@@ -281,8 +286,11 @@ public static class PawnStateEvaluator
       return true;
     }
 
-    if (pawn.IsPrisonerOfColony
-      || pawn.IsSlaveOfColony
+    // Dead former prisoners/slaves retain guest prisoner/slave flags even after
+    // their corpse is destroyed, so only living prisoners/slaves are protected.
+    if ((!pawn.Dead && (pawn.IsPrisonerOfColony || pawn.IsSlaveOfColony))
+      || (pawn.Dead && pawn.Corpse != null && !pawn.Corpse.Destroyed && !pawn.Corpse.Discarded)
+      || PawnGenerator.IsBeingGenerated(pawn)
       || QuestUtility.IsReservedByQuestOrQuestBeingGenerated(pawn)
       || PawnUtility.IsKidnappedPawn(pawn)
       || PawnUtility.IsTravelingInTransportPodWorldObject(pawn))

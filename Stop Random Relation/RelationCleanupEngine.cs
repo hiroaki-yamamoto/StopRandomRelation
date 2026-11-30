@@ -55,10 +55,13 @@ public static class RelationCleanupEngine
 
     List<DirectRelationEntry<TPawn, TRelationDef>> snapshot =
       ThreadLocalListCache<DirectRelationEntry<TPawn, TRelationDef>>.Rent();
+    List<VirtualRelationEntry<TRelationDef>> virtualSnapshot =
+      ThreadLocalListCache<VirtualRelationEntry<TRelationDef>>.Rent();
     try
     {
       accessor.SnapshotDirectRelations(subject, snapshot);
-      if (snapshot.Count == 0)
+      accessor.SnapshotVirtualRelations(subject, virtualSnapshot);
+      if (snapshot.Count == 0 && virtualSnapshot.Count == 0)
       {
         return 0;
       }
@@ -81,11 +84,36 @@ public static class RelationCleanupEngine
         }
       }
 
+      bool anyVirtualSevered = false;
+      for (int i = 0; i < virtualSnapshot.Count; i++)
+      {
+        VirtualRelationEntry<TRelationDef> entry = virtualSnapshot[i];
+        if (entry.Def is null || entry.Record is null || !predicate(entry.Def))
+        {
+          continue;
+        }
+
+        if (SeverVirtualRelationAtomically(accessor, subject, entry.Def, entry.Record))
+        {
+          severed++;
+          anyVirtualSevered = true;
+          logAction?.Invoke(
+            $"Severed virtual relation {accessor.DescribeRelation(entry.Def)} on " +
+            $"{accessor.DescribePawn(subject)}.");
+        }
+      }
+
+      if (anyVirtualSevered)
+      {
+        accessor.CleanupUnusedVirtualRecords();
+      }
+
       return severed;
     }
     finally
     {
       ThreadLocalListCache<DirectRelationEntry<TPawn, TRelationDef>>.Return(snapshot);
+      ThreadLocalListCache<VirtualRelationEntry<TRelationDef>>.Return(virtualSnapshot);
     }
   }
 
@@ -123,27 +151,42 @@ public static class RelationCleanupEngine
 
     List<DirectRelationEntry<TPawn, TRelationDef>> snapshot =
       ThreadLocalListCache<DirectRelationEntry<TPawn, TRelationDef>>.Rent();
+    List<VirtualRelationEntry<TRelationDef>> virtualSnapshot =
+      ThreadLocalListCache<VirtualRelationEntry<TRelationDef>>.Rent();
+    List<TPawn> peersBuffer = ThreadLocalListCache<TPawn>.Rent();
     try
     {
       PawnRoleInfo subjectRole = accessor.GetRoleInfo(subject);
-      return CleanSubjectEntries(
+      bool anyVirtualSevered = false;
+      int severed = CleanSubjectEntries(
         accessor,
         subject,
         subjectRole,
         trigger,
         options,
         snapshot,
+        virtualSnapshot,
+        peersBuffer,
+        ref anyVirtualSevered,
         logAction);
+      if (anyVirtualSevered)
+      {
+        accessor.CleanupUnusedVirtualRecords();
+      }
+
+      return severed;
     }
     finally
     {
       ThreadLocalListCache<DirectRelationEntry<TPawn, TRelationDef>>.Return(snapshot);
+      ThreadLocalListCache<VirtualRelationEntry<TRelationDef>>.Return(virtualSnapshot);
+      ThreadLocalListCache<TPawn>.Return(peersBuffer);
     }
   }
 
   /// <summary>
   /// Sweeps a list of world pawns and severs relations between non-colonist,
-  /// off-map world pawns (and pre-existing unresurrectable dead colonists).
+  /// off-map or dead world pawns (and pre-existing unresurrectable dead colonists).
   /// </summary>
   /// <typeparam name="TPawn">The pawn type.</typeparam>
   /// <typeparam name="TRelationDef">The relation definition type.</typeparam>
@@ -168,8 +211,12 @@ public static class RelationCleanupEngine
     }
 
     int totalSevered = 0;
+    bool anyVirtualSevered = false;
     List<DirectRelationEntry<TPawn, TRelationDef>> snapshot =
       ThreadLocalListCache<DirectRelationEntry<TPawn, TRelationDef>>.Rent();
+    List<VirtualRelationEntry<TRelationDef>> virtualSnapshot =
+      ThreadLocalListCache<VirtualRelationEntry<TRelationDef>>.Rent();
+    List<TPawn> peersBuffer = ThreadLocalListCache<TPawn>.Rent();
     try
     {
       for (int i = 0; i < worldPawns.Count; i++)
@@ -185,13 +232,15 @@ public static class RelationCleanupEngine
         PawnRoleInfo subjectRole = accessor.GetRoleInfo(pawn);
         bool isDeadUnresurrectableColonist =
           subjectRole.IsColonist && subjectRole.IsDead && !subjectRole.IsResurrectable;
+        bool isLivingOnColonistMap = subjectRole.IsOnColonistMap && !subjectRole.IsDead;
         if (!isDeadUnresurrectableColonist
-          && (subjectRole.IsColonist || subjectRole.IsPlayerFaction || subjectRole.IsOnColonistMap))
+          && (subjectRole.IsColonist || subjectRole.IsPlayerFaction || isLivingOnColonistMap))
         {
           continue;
         }
 
         snapshot.Clear();
+        virtualSnapshot.Clear();
         totalSevered += CleanSubjectEntries(
           accessor,
           pawn,
@@ -199,7 +248,15 @@ public static class RelationCleanupEngine
           RelationTrigger.OffMapSweep,
           options,
           snapshot,
+          virtualSnapshot,
+          peersBuffer,
+          ref anyVirtualSevered,
           logAction);
+      }
+
+      if (anyVirtualSevered)
+      {
+        accessor.CleanupUnusedVirtualRecords();
       }
 
       return totalSevered;
@@ -207,6 +264,8 @@ public static class RelationCleanupEngine
     finally
     {
       ThreadLocalListCache<DirectRelationEntry<TPawn, TRelationDef>>.Return(snapshot);
+      ThreadLocalListCache<VirtualRelationEntry<TRelationDef>>.Return(virtualSnapshot);
+      ThreadLocalListCache<TPawn>.Return(peersBuffer);
     }
   }
 
@@ -317,13 +376,17 @@ public static class RelationCleanupEngine
     RelationTrigger trigger,
     in RelationCleanupOptions options,
     List<DirectRelationEntry<TPawn, TRelationDef>> snapshot,
+    List<VirtualRelationEntry<TRelationDef>> virtualSnapshot,
+    List<TPawn> peersBuffer,
+    ref bool anyVirtualSevered,
     Action<string>? logAction)
     where TPawn : class
     where TRelationDef : class
     where TAccessor : struct, IRelationAccessor<TPawn, TRelationDef>
   {
     accessor.SnapshotDirectRelations(subject, snapshot);
-    if (snapshot.Count == 0)
+    accessor.SnapshotVirtualRelations(subject, virtualSnapshot);
+    if (snapshot.Count == 0 && virtualSnapshot.Count == 0)
     {
       return 0;
     }
@@ -362,7 +425,85 @@ public static class RelationCleanupEngine
       }
     }
 
+    for (int i = 0; i < virtualSnapshot.Count; i++)
+    {
+      VirtualRelationEntry<TRelationDef> entry = virtualSnapshot[i];
+      if (entry.Def is null || entry.Record is null)
+      {
+        continue;
+      }
+
+      RelationCategory category = accessor.GetRelationCategory(entry.Def);
+      if (!RelationCleanupPolicy.IsTargetRelation(category, options))
+      {
+        continue;
+      }
+
+      peersBuffer.Clear();
+      accessor.SnapshotVirtualRelationPeers(entry.Record, subject, peersBuffer);
+      if (!ShouldSeverVirtualRelation<TPawn, TRelationDef, TAccessor>(
+        accessor,
+        subjectRole,
+        category,
+        trigger,
+        options,
+        peersBuffer))
+      {
+        continue;
+      }
+
+      if (SeverVirtualRelationAtomically(accessor, subject, entry.Def, entry.Record))
+      {
+        severed++;
+        anyVirtualSevered = true;
+        if (options.VerboseLogging && logAction is not null)
+        {
+          logAction(
+            $"[{trigger}] Severed virtual {accessor.DescribeRelation(entry.Def)} on " +
+            $"{accessor.DescribePawn(subject)}.");
+        }
+      }
+    }
+
     return severed;
+  }
+
+  private static bool ShouldSeverVirtualRelation<TPawn, TRelationDef, TAccessor>(
+    TAccessor accessor,
+    in PawnRoleInfo subjectRole,
+    RelationCategory category,
+    RelationTrigger trigger,
+    in RelationCleanupOptions options,
+    List<TPawn> peersBuffer)
+    where TPawn : class
+    where TRelationDef : class
+    where TAccessor : struct, IRelationAccessor<TPawn, TRelationDef>
+  {
+    if (peersBuffer.Count == 0)
+    {
+      return RelationCleanupPolicy.ShouldSeverRelation(
+        subjectRole,
+        other: default,
+        category,
+        trigger,
+        options);
+    }
+
+    for (int i = 0; i < peersBuffer.Count; i++)
+    {
+      PawnRoleInfo peerRole = accessor.GetRoleInfo(peersBuffer[i]);
+      if (!RelationCleanupPolicy.ShouldSeverRelation(
+        subjectRole,
+        peerRole,
+        category,
+        trigger,
+        options))
+      {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /// <summary>
@@ -385,16 +526,56 @@ public static class RelationCleanupEngine
     }
 
     object? lockB = pawnB is not null ? accessor.GetSyncRoot(pawnB) : null;
+    return ExecuteUnderCanonicalLocks(
+      lockA,
+      lockB,
+      (accessor, pawnA, def, pawnB),
+      static state =>
+      {
+        if (state.pawnB is null)
+        {
+          return state.accessor.RemoveDirectRelation(state.pawnA, state.def, state.pawnB!);
+        }
+
+        bool removedA = state.accessor.RemoveDirectRelation(state.pawnA, state.def, state.pawnB);
+        bool removedB = state.accessor.RemoveDirectRelation(state.pawnB, state.def, state.pawnA);
+        return removedA || removedB;
+      });
+  }
+
+  private static bool SeverVirtualRelationAtomically<TPawn, TRelationDef, TAccessor>(
+    TAccessor accessor,
+    TPawn pawn,
+    TRelationDef def,
+    object record)
+    where TPawn : class
+    where TRelationDef : class
+    where TAccessor : struct, IRelationAccessor<TPawn, TRelationDef>
+  {
+    object? lockA = accessor.GetSyncRoot(pawn);
+    if (lockA is null)
+    {
+      return false;
+    }
+
+    return ExecuteUnderCanonicalLocks(
+      lockA,
+      record,
+      (accessor, pawn, def, record),
+      static state => state.accessor.RemoveVirtualRelation(state.pawn, state.def, state.record));
+  }
+
+  private static bool ExecuteUnderCanonicalLocks<TState>(
+    object lockA,
+    object? lockB,
+    TState state,
+    Func<TState, bool> action)
+  {
     if (lockB is null || ReferenceEquals(lockA, lockB))
     {
       lock (lockA)
       {
-        bool removed = accessor.RemoveDirectRelation(pawnA, def, pawnB!);
-        if (pawnB is not null && ReferenceEquals(lockA, lockB))
-        {
-          accessor.RemoveDirectRelation(pawnB, def, pawnA);
-        }
-        return removed;
+        return action(state);
       }
     }
 
@@ -407,7 +588,7 @@ public static class RelationCleanupEngine
       {
         lock (lockB)
         {
-          return RemoveBothSides(accessor, pawnA, def, pawnB!);
+          return action(state);
         }
       }
     }
@@ -418,7 +599,7 @@ public static class RelationCleanupEngine
       {
         lock (lockA)
         {
-          return RemoveBothSides(accessor, pawnA, def, pawnB!);
+          return action(state);
         }
       }
     }
@@ -430,23 +611,9 @@ public static class RelationCleanupEngine
       {
         lock (lockB)
         {
-          return RemoveBothSides(accessor, pawnA, def, pawnB!);
+          return action(state);
         }
       }
     }
-  }
-
-  private static bool RemoveBothSides<TPawn, TRelationDef, TAccessor>(
-    TAccessor accessor,
-    TPawn pawnA,
-    TRelationDef def,
-    TPawn pawnB)
-    where TPawn : class
-    where TRelationDef : class
-    where TAccessor : struct, IRelationAccessor<TPawn, TRelationDef>
-  {
-    bool removedA = accessor.RemoveDirectRelation(pawnA, def, pawnB);
-    bool removedB = accessor.RemoveDirectRelation(pawnB, def, pawnA);
-    return removedA || removedB;
   }
 }

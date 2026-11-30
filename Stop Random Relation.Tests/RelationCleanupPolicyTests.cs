@@ -319,6 +319,46 @@ public class RelationCleanupPolicyTests
       RelationCategory.Blood,
       RelationTrigger.OffMapSweep,
       options with { CleanWorldToWorldRelationsOnExitOrDeath = false }));
+
+    // Dead non-player pawn whose corpse is still on a colonist map (e.g. Babo Ballou)
+    // must still have relations severed on OffMapSweep.
+    PawnRoleInfo deadOnMapWorldPawn = OnMapWorldPawn with { IsDead = true };
+    Assert.True(RelationCleanupPolicy.ShouldSeverRelation(
+      deadOnMapWorldPawn,
+      LivingColonist,
+      RelationCategory.Blood,
+      RelationTrigger.OffMapSweep,
+      options));
+    Assert.True(RelationCleanupPolicy.ShouldSeverRelation(
+      deadOnMapWorldPawn,
+      OnMapWorldPawn,
+      RelationCategory.Blood,
+      RelationTrigger.OffMapSweep,
+      options));
+    Assert.True(RelationCleanupPolicy.ShouldSeverRelation(
+      deadOnMapWorldPawn,
+      OffMapWorldPawn,
+      RelationCategory.Blood,
+      RelationTrigger.OffMapSweep,
+      options));
+    Assert.True(RelationCleanupPolicy.ShouldSeverRelation(
+      OffMapWorldPawn,
+      deadOnMapWorldPawn,
+      RelationCategory.Blood,
+      RelationTrigger.OffMapSweep,
+      options));
+    Assert.False(RelationCleanupPolicy.ShouldSeverRelation(
+      deadOnMapWorldPawn,
+      LivingColonist,
+      RelationCategory.Blood,
+      RelationTrigger.OffMapSweep,
+      options with { CleanColonistToWorldRelationsOnExitOrDeath = false }));
+    Assert.False(RelationCleanupPolicy.ShouldSeverRelation(
+      deadOnMapWorldPawn,
+      OnMapWorldPawn,
+      RelationCategory.Blood,
+      RelationTrigger.OffMapSweep,
+      options with { CleanWorldToWorldRelationsOnExitOrDeath = false }));
   }
 
   [Fact]
