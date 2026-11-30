@@ -60,6 +60,40 @@ internal static class HarmonyPatches
     }
   }
 
+  /// <summary>
+  /// Triggers permanent-death relation cleanup when a pawn is destroyed directly
+  /// without <see cref="Pawn.Kill(DamageInfo?, Hediff)"/> (e.g., vanished).
+  /// </summary>
+  [HarmonyPatch(typeof(Pawn), nameof(Pawn.Destroy), [typeof(DestroyMode)])]
+  internal static class Pawn_Destroy_Patch
+  {
+    /// <summary>
+    /// Postfix executed after <see cref="Pawn.Destroy(DestroyMode)"/> completes.
+    /// </summary>
+    /// <param name="__instance">The pawn that was destroyed.</param>
+    [HarmonyPostfix]
+    public static void Postfix(Pawn __instance)
+    {
+      if (Current.ProgramState != ProgramState.Playing
+        || __instance == null
+        || __instance.Dead)
+      {
+        return;
+      }
+
+      WorldPawns? worldPawns = Find.WorldPawns;
+      if (worldPawns != null && worldPawns.IsBeingDiscarded(__instance))
+      {
+        return;
+      }
+
+      RelationshipManager.HandlePermanentDeath(
+        __instance,
+        StopRandomRelationMod.GetOptions());
+      WorldPawnSweepScheduler.Shared.MarkDirty();
+    }
+  }
+
   private static void TryHandleCorpsePermanentDeath(
     Corpse? corpse,
     bool requireUnresurrectableCheck)
@@ -70,12 +104,13 @@ internal static class HarmonyPatches
     }
 
     Pawn? innerPawn = corpse.InnerPawn;
-    if (innerPawn == null || !innerPawn.Dead || innerPawn.HasDeathRefusalOrResurrecting)
+    if (innerPawn == null || !innerPawn.Dead)
     {
       return;
     }
 
-    if (requireUnresurrectableCheck && PawnStateEvaluator.IsResurrectable(innerPawn))
+    if (requireUnresurrectableCheck
+      && (innerPawn.HasDeathRefusalOrResurrecting || PawnStateEvaluator.IsResurrectable(innerPawn)))
     {
       return;
     }

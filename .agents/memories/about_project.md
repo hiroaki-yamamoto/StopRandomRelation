@@ -73,13 +73,14 @@ remaining family or marriage ties.
 
 ## Optional Threshold Deletion of Unprotected Off-Map World Pawns
 When enabled (default: off), periodic or immediate off-map sweeps count world pawns
-that are off all maps, are not player-faction pawns or protected living faction
-leaders, have no remaining direct or incoming relations, and are not protected by
-essential RimWorld world state (such as quests, caravans, colony captivity,
-kidnapping, transport pods, or forceful retention). When the number of eligible
-candidates reaches the configured threshold (default: `100`), all eligible
-candidates are discarded via `WorldPawnGC` and an in-game message reports how
-many pawns were deleted.
+that are off all maps (including pawns that vanished while on a map, such as corpses
+processed via butchering, cremation, or vaporized by an explosion without leaving an
+intact corpse), are not player-faction pawns or protected living faction leaders, have
+no remaining direct or incoming relations, and are not protected by essential RimWorld
+world state (such as quests, caravans, living colony captivity, kidnapping, transport
+pods, or forceful retention). When the number of eligible candidates reaches the
+configured threshold (default: `100`), all eligible candidates are discarded via
+`WorldPawnGC` and an in-game message reports how many pawns were deleted.
 
 # Mod Settings Menu
 All behaviors described in the resolution approach—including individual relation

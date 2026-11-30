@@ -55,6 +55,33 @@ public static class PawnStateEvaluator
   }
 
   /// <summary>
+  /// Determines whether <paramref name="pawn"/> currently references an intact,
+  /// non-destroyed, non-discarded <see cref="Corpse"/>.
+  /// </summary>
+  /// <param name="pawn">The pawn to evaluate.</param>
+  /// <returns><c>true</c> if the pawn has an intact corpse; otherwise <c>false</c>.</returns>
+  public static bool HasIntactCorpse(Pawn? pawn)
+  {
+    Corpse? corpse = pawn?.Corpse;
+    return corpse != null && !corpse.Destroyed && !corpse.Discarded;
+  }
+
+  /// <summary>
+  /// Determines whether <paramref name="pawn"/> has permanently vanished
+  /// (dead or destroyed, not spawned on any map, and without an intact corpse,
+  /// e.g., butchered, cremated, or vaporized by an explosion while on a map).
+  /// </summary>
+  /// <param name="pawn">The pawn to evaluate.</param>
+  /// <returns><c>true</c> if the pawn has vanished without an intact corpse; otherwise <c>false</c>.</returns>
+  public static bool IsVanished(Pawn? pawn)
+  {
+    return pawn != null
+      && !pawn.Spawned
+      && (pawn.Dead || pawn.Destroyed)
+      && !HasIntactCorpse(pawn);
+  }
+
+  /// <summary>
   /// Determines whether <paramref name="pawn"/> is currently spawned or held
   /// (e.g., carried or in a bed/container) on an active colonist map.
   /// </summary>
@@ -62,7 +89,7 @@ public static class PawnStateEvaluator
   /// <returns><c>true</c> if the pawn is present on a colonist map; otherwise <c>false</c>.</returns>
   public static bool IsOnColonistMap(Pawn? pawn)
   {
-    if (pawn == null)
+    if (pawn == null || IsVanished(pawn))
     {
       return false;
     }
@@ -82,7 +109,7 @@ public static class PawnStateEvaluator
   /// </returns>
   public static bool IsResurrectable(Pawn? pawn)
   {
-    if (pawn == null || !pawn.Dead)
+    if (pawn == null || !pawn.Dead || !HasIntactCorpse(pawn))
     {
       return false;
     }
@@ -92,35 +119,25 @@ public static class PawnStateEvaluator
       return true;
     }
 
-    Corpse? corpse = pawn.Corpse;
-    if (corpse == null || corpse.Destroyed || corpse.Discarded)
-    {
-      return false;
-    }
-
-    if (corpse.CurRotDrawMode == RotDrawMode.Dessicated)
-    {
-      return false;
-    }
-
-    CompRottable? rottable = corpse.GetComp<CompRottable>();
-    if (rottable != null && rottable.Stage == RotStage.Dessicated)
-    {
-      return false;
-    }
-
-    return true;
+    Corpse corpse = pawn.Corpse!;
+    bool isDesiccated = corpse.CurRotDrawMode == RotDrawMode.Dessicated
+      || corpse.GetComp<CompRottable>()?.Stage == RotStage.Dessicated;
+    return IsResurrectableState(
+      isDead: true,
+      hasIntactCorpse: true,
+      hasDeathRefusalOrResurrecting: false,
+      isDesiccated: isDesiccated);
   }
 
   /// <summary>
-  /// Determines whether <paramref name="pawn"/> is dead and can no longer be
-  /// resurrected.
+  /// Determines whether <paramref name="pawn"/> is dead or destroyed and can no
+  /// longer be resurrected.
   /// </summary>
   /// <param name="pawn">The pawn to evaluate.</param>
-  /// <returns><c>true</c> if dead and unresurrectable; otherwise <c>false</c>.</returns>
+  /// <returns><c>true</c> if dead or destroyed and unresurrectable; otherwise <c>false</c>.</returns>
   public static bool IsUnresurrectable(Pawn? pawn)
   {
-    return pawn != null && pawn.Dead && !IsResurrectable(pawn);
+    return pawn != null && (pawn.Dead || pawn.Destroyed) && !IsResurrectable(pawn);
   }
 
   /// <summary>
@@ -133,6 +150,7 @@ public static class PawnStateEvaluator
   {
     return pawn != null
       && !pawn.Dead
+      && !pawn.Destroyed
       && pawn.Faction != null
       && pawn.Faction.leader == pawn;
   }
@@ -172,6 +190,105 @@ public static class PawnStateEvaluator
   }
 
   /// <summary>
+  /// Pure value evaluation determining whether a pawn with the given flags has
+  /// permanently vanished without a spawned body or intact corpse.
+  /// </summary>
+  /// <param name="isSpawned">Whether the pawn is currently spawned on a map.</param>
+  /// <param name="isDead">Whether the pawn is marked dead.</param>
+  /// <param name="isDestroyed">Whether the pawn thing is marked destroyed.</param>
+  /// <param name="hasIntactCorpse">Whether the pawn still has a non-destroyed, non-discarded corpse.</param>
+  /// <returns><c>true</c> if vanished; otherwise <c>false</c>.</returns>
+  public static bool IsVanishedState(
+    bool isSpawned,
+    bool isDead,
+    bool isDestroyed,
+    bool hasIntactCorpse)
+  {
+    return !isSpawned && (isDead || isDestroyed) && !hasIntactCorpse;
+  }
+
+  /// <summary>
+  /// Pure value evaluation determining whether a pawn (or its intact corpse) is
+  /// currently present on any map, returning <c>false</c> for vanished pawns
+  /// even if stale container or map-held references remain.
+  /// </summary>
+  /// <param name="isSpawned">Whether the pawn is spawned on a map.</param>
+  /// <param name="hasDirectMap">Whether <c>pawn.Map != null</c>.</param>
+  /// <param name="hasHeldMap">Whether <c>pawn.MapHeld != null</c>.</param>
+  /// <param name="isDead">Whether the pawn is dead.</param>
+  /// <param name="isDestroyed">Whether the pawn is destroyed.</param>
+  /// <param name="hasIntactCorpse">Whether the pawn has a non-destroyed, non-discarded corpse.</param>
+  /// <param name="isCorpseSpawned">Whether the corpse is spawned on a map.</param>
+  /// <param name="hasCorpseHeldMap">Whether <c>corpse.MapHeld != null</c>.</param>
+  /// <returns><c>true</c> if the pawn or its intact corpse is on any map; otherwise <c>false</c>.</returns>
+  public static bool IsOnAnyMapState(
+    bool isSpawned,
+    bool hasDirectMap,
+    bool hasHeldMap,
+    bool isDead,
+    bool isDestroyed,
+    bool hasIntactCorpse,
+    bool isCorpseSpawned,
+    bool hasCorpseHeldMap)
+  {
+    if (isSpawned || hasDirectMap)
+    {
+      return true;
+    }
+
+    if (IsVanishedState(isSpawned, isDead, isDestroyed, hasIntactCorpse))
+    {
+      return false;
+    }
+
+    if (hasHeldMap)
+    {
+      return true;
+    }
+
+    return isDead && hasIntactCorpse && (isCorpseSpawned || hasCorpseHeldMap);
+  }
+
+  /// <summary>
+  /// Pure value evaluation determining whether a pawn can still be resurrected
+  /// based on death status, intact corpse availability, death refusal, and desiccation.
+  /// </summary>
+  /// <param name="isDead">Whether the pawn is dead.</param>
+  /// <param name="hasIntactCorpse">Whether the pawn has a non-destroyed, non-discarded corpse.</param>
+  /// <param name="hasDeathRefusalOrResurrecting">Whether death refusal or active resurrection is present.</param>
+  /// <param name="isDesiccated">Whether the corpse has desiccated.</param>
+  /// <returns><c>true</c> if resurrectable; otherwise <c>false</c>.</returns>
+  public static bool IsResurrectableState(
+    bool isDead,
+    bool hasIntactCorpse,
+    bool hasDeathRefusalOrResurrecting,
+    bool isDesiccated)
+  {
+    if (!isDead || !hasIntactCorpse)
+    {
+      return false;
+    }
+
+    return hasDeathRefusalOrResurrecting || !isDesiccated;
+  }
+
+  /// <summary>
+  /// Pure value evaluation determining whether colony captivity protection
+  /// applies (living, non-destroyed prisoners or slaves only).
+  /// </summary>
+  /// <param name="isDead">Whether the pawn is dead.</param>
+  /// <param name="isDestroyed">Whether the pawn is destroyed.</param>
+  /// <param name="isPrisonerOrSlave">Whether the pawn carries prisoner or slave status.</param>
+  /// <returns><c>true</c> if protected as a living captive; otherwise <c>false</c>.</returns>
+  public static bool ShouldProtectCaptiveState(
+    bool isDead,
+    bool isDestroyed,
+    bool isPrisonerOrSlave)
+  {
+    return !isDead && !isDestroyed && isPrisonerOrSlave;
+  }
+
+  /// <summary>
   /// Projects a live RimWorld <see cref="Pawn"/> into an immutable
   /// <see cref="PawnRoleInfo"/> value for policy evaluation.
   /// </summary>
@@ -187,7 +304,7 @@ public static class PawnStateEvaluator
     return new PawnRoleInfo(
       IsColonist: IsColonist(pawn),
       IsPlayerFaction: IsPlayerFaction(pawn),
-      IsDead: pawn.Dead,
+      IsDead: pawn.Dead || pawn.Destroyed,
       IsResurrectable: IsResurrectable(pawn),
       IsOnColonistMap: IsOnColonistMap(pawn),
       IsActiveFactionLeader: IsActiveFactionLeader(pawn));
@@ -204,7 +321,7 @@ public static class PawnStateEvaluator
   }
 
   /// <summary>
-  /// Determines whether <paramref name="pawn"/> (or its corpse/holder) is
+  /// Determines whether <paramref name="pawn"/> (or its intact corpse/holder) is
   /// currently spawned or held on any map.
   /// </summary>
   /// <param name="pawn">The pawn to evaluate.</param>
@@ -216,19 +333,17 @@ public static class PawnStateEvaluator
       return false;
     }
 
-    if (pawn.Spawned || pawn.Map != null || pawn.MapHeld != null)
-    {
-      return true;
-    }
-
-    if (pawn.Dead
-      && pawn.Corpse != null
-      && (pawn.Corpse.Spawned || pawn.Corpse.MapHeld != null))
-    {
-      return true;
-    }
-
-    return false;
+    bool hasIntactCorpse = HasIntactCorpse(pawn);
+    Corpse? corpse = hasIntactCorpse ? pawn.Corpse : null;
+    return IsOnAnyMapState(
+      isSpawned: pawn.Spawned,
+      hasDirectMap: pawn.Map != null,
+      hasHeldMap: pawn.MapHeld != null,
+      isDead: pawn.Dead,
+      isDestroyed: pawn.Destroyed,
+      hasIntactCorpse: hasIntactCorpse,
+      isCorpseSpawned: corpse != null && corpse.Spawned,
+      hasCorpseHeldMap: corpse != null && corpse.MapHeld != null);
   }
 
   /// <summary>
@@ -286,10 +401,13 @@ public static class PawnStateEvaluator
       return true;
     }
 
-    // Dead former prisoners/slaves retain guest prisoner/slave flags even after
-    // their corpse is destroyed, so only living prisoners/slaves are protected.
-    if ((!pawn.Dead && (pawn.IsPrisonerOfColony || pawn.IsSlaveOfColony))
-      || (pawn.Dead && pawn.Corpse != null && !pawn.Corpse.Destroyed && !pawn.Corpse.Discarded)
+    // Dead/destroyed former prisoners/slaves retain guest prisoner/slave flags even
+    // after their corpse is destroyed, so only living non-destroyed captives are protected.
+    if (ShouldProtectCaptiveState(
+        pawn.Dead,
+        pawn.Destroyed,
+        pawn.IsPrisonerOfColony || pawn.IsSlaveOfColony)
+      || (pawn.Dead && HasIntactCorpse(pawn))
       || PawnGenerator.IsBeingGenerated(pawn)
       || QuestUtility.IsReservedByQuestOrQuestBeingGenerated(pawn)
       || PawnUtility.IsKidnappedPawn(pawn)
@@ -340,12 +458,13 @@ public static class PawnStateEvaluator
       return new WorldPawnPruneInfo(default, IsOnAnyMap: true, IsProtectedByGameState: false, HasAnyRelation: false);
     }
 
+    bool isDeadOrDestroyed = pawn.Dead || pawn.Destroyed;
     if (IsPlayerFaction(pawn))
     {
       var playerRole = new PawnRoleInfo(
         IsColonist: IsColonist(pawn),
         IsPlayerFaction: true,
-        IsDead: pawn.Dead,
+        IsDead: isDeadOrDestroyed,
         IsResurrectable: false,
         IsOnColonistMap: false,
         IsActiveFactionLeader: false);
@@ -378,7 +497,7 @@ public static class PawnStateEvaluator
     var candidateRole = new PawnRoleInfo(
       IsColonist: false,
       IsPlayerFaction: false,
-      IsDead: pawn.Dead,
+      IsDead: isDeadOrDestroyed,
       IsResurrectable: false,
       IsOnColonistMap: false,
       IsActiveFactionLeader: isActiveLeader);

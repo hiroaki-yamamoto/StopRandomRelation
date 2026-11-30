@@ -953,6 +953,52 @@ public class RelationCleanupEngineTests
   }
 
   [Fact]
+  public void PruneUnprotectedOffMapWorldPawns_DeletesVanishedMapPawn_PreservesIntactCorpseOnMap()
+  {
+    var vanishedButcheredOrVaporized = new FakeWorldPawn(
+      "VanishedOnMap",
+      new WorldPawnPruneInfo(
+        new PawnRoleInfo(
+          IsColonist: false,
+          IsPlayerFaction: false,
+          IsDead: true,
+          IsResurrectable: false,
+          IsOnColonistMap: false,
+          IsActiveFactionLeader: false),
+        IsOnAnyMap: false,
+        IsProtectedByGameState: false,
+        HasAnyRelation: false));
+    var intactCorpseOnMap = new FakeWorldPawn(
+      "IntactCorpseOnMap",
+      new WorldPawnPruneInfo(
+        new PawnRoleInfo(
+          IsColonist: false,
+          IsPlayerFaction: false,
+          IsDead: true,
+          IsResurrectable: true,
+          IsOnColonistMap: true,
+          IsActiveFactionLeader: false),
+        IsOnAnyMap: true,
+        IsProtectedByGameState: true,
+        HasAnyRelation: false));
+
+    RelationCleanupOptions options = RelationCleanupOptions.Default with
+    {
+      DeleteUnprotectedOffMapWorldPawns = true,
+      UnprotectedOffMapWorldPawnThreshold = 1,
+    };
+
+    int deleted = RelationCleanupEngine.PruneUnprotectedOffMapWorldPawns(
+      new FakeWorldPawnPruneAccessor(),
+      [vanishedButcheredOrVaporized, intactCorpseOnMap],
+      options);
+
+    Assert.Equal(1, deleted);
+    Assert.True(vanishedButcheredOrVaporized.Discarded);
+    Assert.False(intactCorpseOnMap.Discarded);
+  }
+
+  [Fact]
   public void CleanOffMapWorldPawns_DeadWorldPawnWithCorpseOnMap_SeversDirectAndVirtualRelations()
   {
     var store = new FakeRelationshipRecordStore();

@@ -32,6 +32,18 @@
             </summary>
             <param name="__instance">The pawn that was killed.</param>
         </member>
+        <member name="T:Stop_Random_Relation.HarmonyPatches.Pawn_Destroy_Patch">
+            <summary>
+            Triggers permanent-death relation cleanup when a pawn is destroyed directly
+            without <see cref="M:Verse.Pawn.Kill(System.Nullable{Verse.DamageInfo},Verse.Hediff)"/> (e.g., vanished).
+            </summary>
+        </member>
+        <member name="M:Stop_Random_Relation.HarmonyPatches.Pawn_Destroy_Patch.Postfix(Verse.Pawn)">
+            <summary>
+            Postfix executed after <see cref="M:Verse.Pawn.Destroy(Verse.DestroyMode)"/> completes.
+            </summary>
+            <param name="__instance">The pawn that was destroyed.</param>
+        </member>
         <member name="T:Stop_Random_Relation.HarmonyPatches.Corpse_Destroy_Patch">
             <summary>
             Triggers permanent-death relation cleanup right before a corpse is
@@ -140,6 +152,23 @@
             <param name="map">The map to evaluate.</param>
             <returns><c>true</c> if the map is a colonist map; otherwise <c>false</c>.</returns>
         </member>
+        <member name="M:Stop_Random_Relation.PawnStateEvaluator.HasIntactCorpse(Verse.Pawn)">
+            <summary>
+            Determines whether <paramref name="pawn"/> currently references an intact,
+            non-destroyed, non-discarded <see cref="T:Verse.Corpse"/>.
+            </summary>
+            <param name="pawn">The pawn to evaluate.</param>
+            <returns><c>true</c> if the pawn has an intact corpse; otherwise <c>false</c>.</returns>
+        </member>
+        <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsVanished(Verse.Pawn)">
+            <summary>
+            Determines whether <paramref name="pawn"/> has permanently vanished
+            (dead or destroyed, not spawned on any map, and without an intact corpse,
+            e.g., butchered, cremated, or vaporized by an explosion while on a map).
+            </summary>
+            <param name="pawn">The pawn to evaluate.</param>
+            <returns><c>true</c> if the pawn has vanished without an intact corpse; otherwise <c>false</c>.</returns>
+        </member>
         <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsOnColonistMap(Verse.Pawn)">
             <summary>
             Determines whether <paramref name="pawn"/> is currently spawned or held
@@ -161,11 +190,11 @@
         </member>
         <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsUnresurrectable(Verse.Pawn)">
             <summary>
-            Determines whether <paramref name="pawn"/> is dead and can no longer be
-            resurrected.
+            Determines whether <paramref name="pawn"/> is dead or destroyed and can no
+            longer be resurrected.
             </summary>
             <param name="pawn">The pawn to evaluate.</param>
-            <returns><c>true</c> if dead and unresurrectable; otherwise <c>false</c>.</returns>
+            <returns><c>true</c> if dead or destroyed and unresurrectable; otherwise <c>false</c>.</returns>
         </member>
         <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsActiveFactionLeader(Verse.Pawn)">
             <summary>
@@ -187,6 +216,54 @@
             relations, or <see cref="F:Stop_Random_Relation.RelationCategory.None"/> otherwise.
             </returns>
         </member>
+        <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsVanishedState(System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
+            <summary>
+            Pure value evaluation determining whether a pawn with the given flags has
+            permanently vanished without a spawned body or intact corpse.
+            </summary>
+            <param name="isSpawned">Whether the pawn is currently spawned on a map.</param>
+            <param name="isDead">Whether the pawn is marked dead.</param>
+            <param name="isDestroyed">Whether the pawn thing is marked destroyed.</param>
+            <param name="hasIntactCorpse">Whether the pawn still has a non-destroyed, non-discarded corpse.</param>
+            <returns><c>true</c> if vanished; otherwise <c>false</c>.</returns>
+        </member>
+        <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsOnAnyMapState(System.Boolean,System.Boolean,System.Boolean,System.Boolean,System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
+            <summary>
+            Pure value evaluation determining whether a pawn (or its intact corpse) is
+            currently present on any map, returning <c>false</c> for vanished pawns
+            even if stale container or map-held references remain.
+            </summary>
+            <param name="isSpawned">Whether the pawn is spawned on a map.</param>
+            <param name="hasDirectMap">Whether <c>pawn.Map != null</c>.</param>
+            <param name="hasHeldMap">Whether <c>pawn.MapHeld != null</c>.</param>
+            <param name="isDead">Whether the pawn is dead.</param>
+            <param name="isDestroyed">Whether the pawn is destroyed.</param>
+            <param name="hasIntactCorpse">Whether the pawn has a non-destroyed, non-discarded corpse.</param>
+            <param name="isCorpseSpawned">Whether the corpse is spawned on a map.</param>
+            <param name="hasCorpseHeldMap">Whether <c>corpse.MapHeld != null</c>.</param>
+            <returns><c>true</c> if the pawn or its intact corpse is on any map; otherwise <c>false</c>.</returns>
+        </member>
+        <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsResurrectableState(System.Boolean,System.Boolean,System.Boolean,System.Boolean)">
+            <summary>
+            Pure value evaluation determining whether a pawn can still be resurrected
+            based on death status, intact corpse availability, death refusal, and desiccation.
+            </summary>
+            <param name="isDead">Whether the pawn is dead.</param>
+            <param name="hasIntactCorpse">Whether the pawn has a non-destroyed, non-discarded corpse.</param>
+            <param name="hasDeathRefusalOrResurrecting">Whether death refusal or active resurrection is present.</param>
+            <param name="isDesiccated">Whether the corpse has desiccated.</param>
+            <returns><c>true</c> if resurrectable; otherwise <c>false</c>.</returns>
+        </member>
+        <member name="M:Stop_Random_Relation.PawnStateEvaluator.ShouldProtectCaptiveState(System.Boolean,System.Boolean,System.Boolean)">
+            <summary>
+            Pure value evaluation determining whether colony captivity protection
+            applies (living, non-destroyed prisoners or slaves only).
+            </summary>
+            <param name="isDead">Whether the pawn is dead.</param>
+            <param name="isDestroyed">Whether the pawn is destroyed.</param>
+            <param name="isPrisonerOrSlave">Whether the pawn carries prisoner or slave status.</param>
+            <returns><c>true</c> if protected as a living captive; otherwise <c>false</c>.</returns>
+        </member>
         <member name="M:Stop_Random_Relation.PawnStateEvaluator.GetRoleInfo(Verse.Pawn)">
             <summary>
             Projects a live RimWorld <see cref="T:Verse.Pawn"/> into an immutable
@@ -204,7 +281,7 @@
         </member>
         <member name="M:Stop_Random_Relation.PawnStateEvaluator.IsOnAnyMap(Verse.Pawn)">
             <summary>
-            Determines whether <paramref name="pawn"/> (or its corpse/holder) is
+            Determines whether <paramref name="pawn"/> (or its intact corpse/holder) is
             currently spawned or held on any map.
             </summary>
             <param name="pawn">The pawn to evaluate.</param>
