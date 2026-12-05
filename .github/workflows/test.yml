@@ -1,0 +1,40 @@
+name: Test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: latest
+          dotnet-channel: LTS
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Run unit tests
+        run: dotnet test --no-restore -c Debug
+
+      - name: Validate Mod XML files
+        run: |
+          python3 -c '
+          import pathlib, xml.etree.ElementTree as ET
+          files = [pathlib.Path("LoadFolders.xml")]
+          for folder in ("About", "Languages"):
+            root = pathlib.Path(folder)
+            if root.exists():
+              files.extend(sorted(root.rglob("*.xml")))
+          for path in files:
+            ET.parse(path)
+            print(f"OK: {path}")
+          '
